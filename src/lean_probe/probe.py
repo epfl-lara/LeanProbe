@@ -7,7 +7,6 @@ Public API (stable): ``capabilities``, ``check_code``, ``prepare_file``,
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 import uuid
@@ -37,8 +36,12 @@ from .payloads import (
 )
 from .projects import find_lean_project_root
 from .segmentation import (
+    DECLARATION_PATTERN,
+    MUTUAL_PATTERN,
     LeanIncrementalSegment,
     _find_segment,
+    _lean_code_mask,
+    _mask_attributes,
     _mutual_target_hint,
     _normalize_inline_scoped_declarations,
     _sha,
@@ -55,16 +58,14 @@ from .sessions import (
 DEFAULT_MAX_CODE_SESSIONS = 16
 DEFAULT_MAX_FILE_SESSIONS = 4
 DEFAULT_MAX_SCRATCH_SESSIONS = 2
-# Matches the start of a Lean declaration; used to reject bare proof bodies passed
-# as `replacement` (the most common agent footgun).
-_DECLARATION_KEYWORD = re.compile(
-    r"(?:^|\n)\s*(?:@\[|(?:private|protected|noncomputable|partial|unsafe|nonrec|scoped|local)\s+)*"
-    r"(?:theorem|lemma|example|def|instance|class|structure|inductive|abbrev|axiom|opaque|mutual)\b"
-)
 
 
 def _looks_like_declaration(text: str) -> bool:
-    return bool(_DECLARATION_KEYWORD.search(_normalize_inline_scoped_declarations(str(text or ""))))
+    # Reject bare proof bodies using the same syntax as the file segmenter.
+    normalized = _normalize_inline_scoped_declarations(text)
+    if "@[" in normalized:
+        normalized = _mask_attributes(normalized, _lean_code_mask(normalized))
+    return bool(DECLARATION_PATTERN.search(normalized) or MUTUAL_PATTERN.search(normalized))
 
 
 class LeanProbe:
@@ -598,6 +599,11 @@ class LeanProbe:
                 response = session.server.run(ProofStep(proof_state=proof_state, tactic=tactic), timeout=timeout_s)
                 elapsed = time.perf_counter() - start
                 status = str(getattr(response, "proof_status", "") or "")
+                # LeanInteract can return LeanError(message=...) instead of a successor.
+                rejected = not status and hasattr(response, "message")
+                messages = _message_payloads(response)
+                if rejected:
+                    messages.append({"severity": "error", "message": response.message or "Tactic rejected by Lean."})
                 return {
                     "success": True,
                     "ok": status == "Completed",
@@ -607,7 +613,8 @@ class LeanProbe:
                     "session_id": session_id,
                     "proof_state": getattr(response, "proof_state", None),
                     "goals": list(getattr(response, "goals", []) or []),
-                    "proof_status": status,
+                    "proof_status": "Rejected" if rejected else status,
+                    "messages": messages,
                     "elapsed_s": round(elapsed, 3),
                 }
             except Exception as exc:
@@ -914,7 +921,6 @@ class LeanProbe:
                 project_root=project_root,
             )
         text = resolved.read_text(encoding="utf-8")
-        header, segments = segment_file(text)
         active_generation, generation_error = self._activate_generation(project_root, generation)
         if generation_error:
             return error_envelope(
@@ -937,6 +943,9 @@ class LeanProbe:
                     file=resolved,
                     project_root=project_root,
                 )
+            if session.parsed_file is None or session.parsed_file[0] != text:
+                session.parsed_file = (text, *segment_file(text))
+            _, header, segments = session.parsed_file
             payload = self._run_check_pipeline(
                 session=session,
                 normalized_action=normalized_action,
@@ -1068,9 +1077,11 @@ class LeanProbe:
                     response = tactic_response
                     payload_include_tactics = True
         env_after = getattr(response, "env", None) if response is not None else None
-        if response is not None and not check_error and bool(outcome(response)[2]):
+        # Speculative replacements must not evict the saved prefix. Switching to a
+        # later target would otherwise re-elaborate every intervening declaration.
+        if checked_text == target.text and response is not None and not check_error and outcome(response)[2]:
             session.checkpoints[target.index] = _Checkpoint(
-                before_env=env_before, after_env=env_after, text_hash=_sha(checked_text)
+                before_env=env_before, after_env=env_after, text_hash=target.text_hash
             )
         return response_payload(
             response,

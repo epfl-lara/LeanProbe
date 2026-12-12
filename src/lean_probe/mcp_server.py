@@ -62,13 +62,15 @@ SERVER_INSTRUCTIONS = (
     "  and `name` (and optional `replacement`); it reuses the file's warm prior environment,\n"
     "  so repeated checks of the same file are very fast.\n"
     "- Explore a goal tactic by tactic: `lean_proof_state` -> `lean_tactic` -> `lean_close_proof`.\n"
-    "- Check readiness or warm the project up front: `lean_status` (pass warm=true to pay\n"
-    "  cold-start now).\n"
+    "  Check messages even on incomplete steps. Rejected means no successor. Retry from a valid parent.\n"
+    "- Check readiness with `lean_status`. Pass warm=true to start the snippet worker.\n"
     "- Workers are bounded per session family; lean_status reports the configured limits.\n"
     "- generation on check/target/status/state is an optional caller-owned dependency/build\n"
     "  identity. Change it after preparing changed imports, toolchains, or build options to\n"
     "  discard that project's warm workers. LeanProbe never checks dependency freshness or\n"
     "  builds imports automatically by default. Omitting generation retains the active token.\n"
+    "- With Lean Beam, refresh importers in Beam after dependency checkpoints and pass a new\n"
+    "  project generation here. Handles and proof-state IDs belong to different processes.\n"
     "- Scoped declaration parsing and response transport are native; no client parser patches\n"
     "  are needed for inline or stacked command wrappers.\n"
     "- session_cleanup_failed means worker exit could not be verified. Ownership and the\n"
@@ -92,11 +94,10 @@ SERVER_INSTRUCTIONS = (
     "REPLACEMENT must be a COMPLETE declaration (full signature AND body), e.g.\n"
     "'theorem foo : P := by ...', never a bare proof body. A bare body is rejected with\n"
     'error_code="replacement_not_a_declaration". When in doubt, use lean_check on the\n'
-    "whole snippet.\n"
+    "whole snippet. The target selects a context. Check that the replacement preserves the statement.\n"
     "\n"
-    "LATENCY: the first call after startup pays cold-start (REPL boot + imports; tens of\n"
-    "seconds for Mathlib). Allow a generous client timeout on the first call, or call\n"
-    "lean_status(warm=true) once. Proof-state/session ids live only in this process; recreate\n"
+    "LATENCY: allow a generous timeout on first use. File workers prepare imports and prior\n"
+    "declarations on their first check. Proof-state/session ids live only in this process. Recreate\n"
     "them after a restart. error_code routing values: " + ", ".join(ALL_ERROR_CODES) + "."
 )
 
@@ -157,7 +158,7 @@ TacticText = Annotated[
 ]
 Warm = Annotated[
     bool,
-    ParamField(description="When true, boot the Lean REPL now so the first real check is fast."),
+    ParamField(description="When true, start the snippet REPL. File and proof-state workers start separately."),
 ]
 Generation = Annotated[
     str,
@@ -298,8 +299,8 @@ def create_server(probe: LeanProbe | None = None) -> Any:
         """Report readiness: project root, REPL path, live sessions, and any degraded reasons.
 
         Call first when setup is uncertain. `available=false` means setup is incomplete (see
-        `degraded_codes`/`hint`), not a Lean result. Pass `warm=true` to boot the REPL now so
-        the first real check does not pay cold-start.
+        `degraded_codes`/`hint`), not a Lean result. Pass `warm=true` to start the snippet
+        worker. Each file worker prepares its own imports on the first target check.
         """
 
         return active_probe.capabilities(cwd or None, warm=warm, generation=generation or None)
@@ -332,8 +333,9 @@ def create_server(probe: LeanProbe | None = None) -> Any:
     ) -> dict[str, Any]:
         """Apply one tactic to a proof state from lean_proof_state.
 
-        `ok=true` means the proof is Completed; otherwise use the returned `proof_state` and
-        `goals` for the next tactic. If `error_code="session_dead"`, call lean_proof_state
+        Read `messages` for diagnostics. `proof_status="Rejected"` has no successor, so
+        retry from a valid parent. For open goals use the returned `proof_state` and
+        `goals`. `ok=true` means Completed. If `error_code="session_dead"`, call lean_proof_state
         again to recreate the state.
         """
 

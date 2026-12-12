@@ -1,10 +1,20 @@
 # Changelog
 
-- Keep LeanInteract warnings on stderr in the native MCP server, preserving clean
-  JSON-RPC framing without modifying backend methods or the direct Python API.
-
 ## 0.4.1.dev0 - Development
 
+- Add opt-in `lean-probe setup --client codex|claude` for MCP registration and
+  skill installation. `--with-beam` registers an installed Beam server too.
+- Add `lean_probe.beam.run_at_target` for ordered trials through an explicit
+  Beam MCP session. Preserve Beam's native execution results and reject stale
+  document versions. The six LeanProbe MCP tool names are unchanged.
+- Keep one parsed source per file worker and retain saved checkpoints across
+  speculative replacements. Support inline attributes on replacements and
+  fix boundaries around module headings, annotated lemmas and line comments.
+- Preserve tactic diagnostics including message-only rejections. Request fresh
+  tactic metadata to avoid stale positions and pretty-printer stalls on edits.
+- Update the heap, treap and weighted graph benchmark examples for Mathlib 4.35.
+- Keep LeanInteract warnings on stderr in the native MCP server, preserving clean
+  JSON-RPC framing without modifying backend methods or the direct Python API.
 - Bound file target and standalone snippet workers with configurable LRU limits,
   defaulting to 4 and 2. Preserve the existing 16-worker proof-state default;
   expose all three limits through MCP environment variables and status.

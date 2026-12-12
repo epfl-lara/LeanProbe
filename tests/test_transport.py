@@ -11,6 +11,31 @@ import pytest
 from lean_probe import sessions, transport
 
 
+@pytest.mark.parametrize("initial", [True, False])
+@pytest.mark.parametrize("fail", [True, False])
+def test_tactic_metadata_uses_fresh_trees_and_restores_worker_config(fake_backend, initial, fail):
+    fake_backend()
+    server, config, error = sessions.build_server(
+        project_root=None, repl_dir=None, lake_path="lake", auto_build=False, verbose=False
+    )
+    assert not error and server is not None and config is not None
+    config.enable_incremental_optimization = initial
+    seen = []
+
+    def run(request, timeout):
+        seen.append((config.enable_incremental_optimization, request.all_tactics, request.env))
+        if fail and request.all_tactics:
+            raise TimeoutError("timed out")
+        return object()
+
+    server.run = run
+    for metadata in (True, False):
+        result = sessions.run_command(server, "example : True := trivial", env=3, include_tactics=metadata, timeout_s=5)
+        assert bool(result[2]) == (fail and metadata)
+        assert config.enable_incremental_optimization is initial
+    assert seen == [(False, True, 3), (initial, False, 3)]
+
+
 class _Input:
     """Record a query and its flush without invoking a REPL process."""
 
@@ -52,7 +77,7 @@ class _Server:
 class _VulnerableServer(_Server):
     def _execute_cmd_in_repl(self, json_query: str, verbose: bool, timeout: float | None) -> str:
         output = ""
-        for line in []:
+        for line in [""]:
             output += line
         return output
 
@@ -66,7 +91,7 @@ class _FixedServer(_Server):
 class _UnfamiliarServer(_Server):
     def _execute_cmd_in_repl(self, query: str) -> str:
         output = ""
-        for line in []:
+        for line in [""]:
             output += line
         return output
 
@@ -212,7 +237,7 @@ def test_build_server_routes_actual_import_path_through_selected_backend(monkeyp
     server, config, error = sessions.build_server(
         project_root=tmp_path, repl_dir=None, lake_path="lake", auto_build=False, verbose=False
     )
-    assert not error and server.config is config
+    assert not error and server is not None and server.config is config
     assert isinstance(server, _VulnerableServer) and type(server) is not _VulnerableServer
     assert server._execute_cmd_in_repl("{}", False, 1.0) == '{"env": 17}\n\n'
     assert _VulnerableServer._execute_cmd_in_repl is original

@@ -182,26 +182,54 @@ def _mutual_block_spans(text: str, code_mask: list[bool]) -> list[tuple[int, int
     return spans
 
 
+def _mask_attributes(text: str, code_mask: list[bool]) -> str:
+    """Hide balanced attribute arguments without changing any source offsets."""
+    if "@[" not in text:
+        return text
+    pieces: list[str] = []
+    depth = cursor = start = 0
+    for match in re.finditer(r"@\[|\[|\]", text):
+        i = match.start()
+        if not code_mask[i]:
+            continue
+        if not depth:
+            if match[0] == "@[":
+                start = match.end()
+                depth = 1
+        elif match[0] == "]":
+            depth -= 1
+            if not depth:
+                pieces.extend((text[cursor:start], " " * (i - start)))
+                cursor = i
+        else:
+            depth += 1
+    return "".join([*pieces, text[cursor:]])
+
+
 def _doc_boundary_start(text: str, declaration_start: int) -> int:
-    start = declaration_start
+    start = cursor = declaration_start
     while True:
-        cursor = start
         while cursor > 0 and text[cursor - 1] in " \t\r\n":
             cursor -= 1
         line_start = text.rfind("\n", 0, cursor) + 1
         line = text[line_start:cursor].strip()
-        if line.startswith("@[") and line.endswith("]"):
-            start = line_start
+        # Lean permits a line comment between a doc comment and its declaration.
+        # Only move the boundary if we actually find a doc comment or attribute.
+        if line.startswith("--"):
+            cursor = line_start
+            continue
+        # An attributed declaration can itself end in ']', e.g. "by simp [h]".
+        if re.fullmatch(r"(?:@\[[^\]]*\][ \t]*)+(?:--.*)?", line):
+            start = cursor = line_start
             continue
         break
 
-    cursor = start
-    while cursor > 0 and text[cursor - 1] in " \t\r\n":
-        cursor -= 1
     if cursor >= 2 and text.endswith("-/", 0, cursor):
-        start = text.rfind("/-", 0, cursor)
-        if start >= 0 and text.startswith("/--", start) and text[cursor:declaration_start].strip() == "":
-            return text.rfind("\n", 0, start) + 1
+        # A module doc (/-! ... -/) is a separate command. Only a declaration
+        # doc belongs to this target, including when attributes intervene.
+        doc = text.rfind("/-", 0, cursor)
+        if doc >= 0 and text.startswith("/--", doc):
+            return text.rfind("\n", 0, doc) + 1
     return start
 
 
@@ -215,7 +243,8 @@ def _segment_file_chunks(text: str, *, source_text: str | None = None) -> tuple[
     """Split a Lean file into a header and top-level declaration chunks."""
 
     code_mask = _lean_code_mask(text)
-    mutual_spans = _mutual_block_spans(text, code_mask)
+    masked = _mask_attributes(text, code_mask)
+    mutual_spans = _mutual_block_spans(masked, code_mask)
     starts = [_SegmentStart(declaration_start=start, kind="mutual", name="") for start, _end in mutual_spans]
     starts.extend(
         _SegmentStart(
@@ -223,7 +252,7 @@ def _segment_file_chunks(text: str, *, source_text: str | None = None) -> tuple[
             kind=str(match.group("kind") or ""),
             name=str(match.group("name") or "").strip(),
         )
-        for match in DECLARATION_PATTERN.finditer(text)
+        for match in DECLARATION_PATTERN.finditer(masked)
         if code_mask[match.start()]
         and not _position_in_spans(match.start(), mutual_spans)
         and _line_indent_at(text, match.start()) == 0
@@ -234,7 +263,7 @@ def _segment_file_chunks(text: str, *, source_text: str | None = None) -> tuple[
 
     source = text if source_text is None else source_text
     newline_offsets = [match.start() for match in re.finditer("\n", source)]
-    boundaries = [_doc_boundary_start(source, marker.declaration_start) for marker in starts]
+    boundaries = [_doc_boundary_start(masked, marker.declaration_start) for marker in starts]
     header = source[: boundaries[0]].rstrip() + "\n"
     segments: list[LeanIncrementalSegment] = []
     for index, marker in enumerate(starts):
@@ -379,7 +408,7 @@ def _mutual_target_hint(segments: list[LeanIncrementalSegment], theorem_id: str)
         if segment.kind != "mutual":
             continue
         code_mask = _lean_code_mask(segment.text)
-        for match in DECLARATION_PATTERN.finditer(segment.text):
+        for match in DECLARATION_PATTERN.finditer(_mask_attributes(segment.text, code_mask)):
             if not code_mask[match.start()]:
                 continue
             name = str(match.group("name") or "").strip()

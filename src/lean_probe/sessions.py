@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ErrorCode, _error_code_for_exception
+from .segmentation import LeanIncrementalSegment
 from .transport import server_class_for_transport
 
 RETIREMENT_WAIT_S = 1.0
@@ -57,6 +58,8 @@ class _IncrementalSession:
     config: Any
     header_hash: str = ""
     header_env: int | None = None
+    # One parsed snapshot per live worker. Compare the actual source on every read.
+    parsed_file: tuple[str, str, list[LeanIncrementalSegment]] | None = None
     # Keyed by segment index; reuse is gated on matching (before_env, text_hash),
     # and Lean elaboration is deterministic, so a matching pair is always a valid
     # cache hit regardless of how indices shift across edits.
@@ -249,7 +252,19 @@ def run_command(
         request = Command(cmd=cmd, all_tactics=True) if include_tactics else Command(cmd=cmd)
         if env is not None:
             request = request.model_copy(update={"env": env})
-        response = server.run(request, timeout=timeout_s)
+        # Incremental info trees can retain syntax from a different source map.
+        # In REPL 1.3.19 this prints stale tactic text and can fill stderr with
+        # pretty-printer panics. Keep the prepared env, but collect fresh trees.
+        # Each worker owns its config and LeanProbe serializes its requests.
+        config = getattr(server, "config", None)
+        if include_tactics and config is not None and getattr(config, "enable_incremental_optimization", False) is True:
+            config.enable_incremental_optimization = False
+            try:
+                response = server.run(request, timeout=timeout_s)
+            finally:
+                config.enable_incremental_optimization = True
+        else:
+            response = server.run(request, timeout=timeout_s)
     except Exception as exc:
         error_code = _error_code_for_exception(exc)
         return None, time.perf_counter() - start, str(exc), error_code, error_code == ErrorCode.TIMEOUT

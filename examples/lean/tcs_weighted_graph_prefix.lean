@@ -121,7 +121,7 @@ abbrev edgeFinset: Finset (Sym2 V) :=
 
 -- Subgraph definition
 def IsSubgraph (H G : WeightedGraph V) : Prop :=
-  SimpleGraph.IsSubgraph (H : SimpleGraph V) (G : SimpleGraph V) ∧
+  (H : SimpleGraph V) ≤ (G : SimpleGraph V) ∧
   -- additionally, weights have to be the same
   (∀ u v, H.Adj u v → H.weight u v = G.weight u v)
 

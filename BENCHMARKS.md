@@ -1,5 +1,10 @@
 # LeanProbe Benchmarks
 
+For the Lean 4.35 head-to-head with Lean Beam, see
+[new candidates, repeated checks and concurrency](BEAM.md#measurements).
+The older Lake baseline below uses a different toolchain and predates the
+updates to three TCS fixtures.
+
 This file contains the detailed benchmark context for LeanProbe: benchmark file
 inventory, verification surfaces, methodology, production interpretation,
 grouped summaries, per-target rows, and reproduction commands. The README keeps

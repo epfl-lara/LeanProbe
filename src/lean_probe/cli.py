@@ -100,6 +100,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add_benchmark_parsers(sub, common)
 
     sub.add_parser("mcp", help="Run the LeanProbe MCP stdio server")
+    setup = sub.add_parser("setup", help="Register MCP and install the LeanProbe skill for one client")
+    setup.add_argument("--client", choices=("codex", "claude"), required=True)
+    setup.add_argument("--with-beam", action="store_true", help="Also register lean-beam-mcp from PATH")
+    setup.add_argument("--dry-run", action="store_true", help="Preview commands and skill path without making changes")
     _add_install_skill_parser(sub)
     return parser
 
@@ -293,6 +297,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "install-skill":
         return _run_install_skill(args)
+
+    if args.command == "setup":
+        import subprocess
+
+        from .client_setup import setup_client
+
+        try:
+            setup_client(args.client, with_beam=args.with_beam, dry_run=args.dry_run)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        return 0
 
     probe = _probe_from_args(args)
     try:

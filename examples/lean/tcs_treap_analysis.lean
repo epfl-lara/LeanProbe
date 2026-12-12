@@ -12,7 +12,6 @@ import Mathlib.Probability.ProbabilityMassFunction.Constructions
 import Mathlib.Probability.ProbabilityMassFunction.Integrals
 import Mathlib.MeasureTheory.Integral.Bochner.Basic
 import Mathlib.NumberTheory.Harmonic.Bounds
-import Mathlib.Data.Real.Basic
 
 open MeasureTheory ProbabilityTheory ENNReal BigOperators
 

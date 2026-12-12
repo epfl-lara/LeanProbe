@@ -11,6 +11,9 @@ import Mathlib.Tactic
 
 set_option autoImplicit true
 
+-- Keep this benchmark's inductive separate from Mathlib's BinaryTree.
+namespace HeapBenchmark
+
 inductive BinaryTree (α : Type u)
   | leaf : BinaryTree α
   | node : BinaryTree α → α → BinaryTree α → BinaryTree α
@@ -141,7 +144,7 @@ def size: (BinaryTree α) →  Nat
 end BinaryTree
 
 -- BinaryHeap definition and basic operations "The Binary Heap API" used in Dijkstra
-open BinaryTree
+open HeapBenchmark.BinaryTree
 
 structure BinaryHeap (α : Type u) [DecidableEq α] where
   tree : BinaryTree α
@@ -163,3 +166,5 @@ def decrease_priority [DecidableEq α] (h : BinaryHeap α) (v : α) (prio : α �
   { tree := BinaryTree.decrease_priority h.tree v prio }
 
 end BinaryHeap
+
+end HeapBenchmark

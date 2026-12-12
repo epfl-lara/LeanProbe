@@ -17,29 +17,45 @@ Python clients can require `API_REVISION >= 1` before depending on this contract
 
 ## Quickstart
 
-Install (the MCP server is included):
+The MCP server is included in the package. For the published version, run
 
 ```bash
-pip install lean-probe          # or run with no install: uvx lean-probe mcp
+python -m pip install lean-probe
 ```
 
-Add it to **Claude Code**:
+**From this checkout**, install the development build and register it with
+Codex or Claude Code in two commands. Choose one client.
+
+```bash
+uv tool install .                # or python -m pip install . in a persistent environment
+lean-probe setup --client codex  # or --client claude
+```
+
+`setup` calls the selected client's CLI, keeps existing MCP entries and installs
+or updates the bundled LeanProbe skill. Use `--dry-run` to preview the commands
+and skill path. The client will use this installation's Python interpreter, so
+keep the environment in place. Restart the client to load the new tools.
+
+Already using **[Lean Beam](https://github.com/leanprover/lean-beam)**? Keep its
+registration and use the same setup command above. To also register a compatible
+`lean-beam-mcp` executable on PATH, run `lean-probe setup --client codex --with-beam`.
+Beam is optional and installed separately. See [using both tools](BEAM.md) for
+Python batches, project freshness, measurements and the next update.
+
+For manual registration in **Claude Code**, run
 
 ```bash
 claude mcp add lean-probe --env LEAN_PROBE_AUTO_BUILD=0 -- lean-probe mcp
 ```
 
 Now ask the agent to check Lean — e.g. *"use lean_check on `theorem t : 2 + 2 =
-4 := by norm_num`"*. Or straight from the terminal:
+4 := rfl`"*. Or straight from the terminal:
 
 ```bash
 lean-probe check --cwd /path/to/lake-project --code "example : 2 + 2 = 4 := rfl"
 ```
 
-That is the whole regular setup — `pip install lean-probe` is fully functional on
-its own and writes nothing outside its own package.
-
-**Optional — install the usage skill.** So your agents know the LeanProbe tool
+**Optional for manual setup.** So your agents know the LeanProbe tool
 contract without you pasting it, you can additionally install it as a skill. It
 ships inside the wheel (no repo clone), and this step is purely opt-in — a plain
 `pip install` never touches `~/.claude` or `~/.codex`:
@@ -59,11 +75,13 @@ so the `lean-probe` MCP server is actually connected.
 - Python 3.10+.
 - Lean 4 + Lake via [elan](https://github.com/leanprover/elan), with `lake` on
   `PATH` (or set `LEAN_PROBE_LAKE_PATH`).
-- A built Lake project to check against (with Mathlib if your code imports it).
+- A built Lake project with a `lean-toolchain` pin and any imports you need.
+  LeanInteract may download and build a matching REPL on first use. For an
+  existing build, point `LEAN_PROBE_LOCAL_REPL_PATH` at its checkout for MCP.
 
-The first call boots the REPL and elaborates imports (tens of seconds for
-Mathlib); after that, checks are sub-second — call `lean_status` with
-`warm=true` to pay that cost up front. Keep `LEAN_PROBE_AUTO_BUILD=0` for MCP
+The first call boots the REPL and elaborates imports. `lean_status` with
+`warm=true` starts the snippet worker. File checks warm their own imports and
+declaration prefixes on first use. Keep `LEAN_PROBE_AUTO_BUILD=0` for MCP
 clients: build output on stdout would corrupt the JSON-RPC stream, so build the
 project from a terminal first.
 
@@ -153,8 +171,11 @@ them or trigger replacement through dead-server recovery. `close()` remains a
 best-effort shutdown for ordinary workers; quarantined workers retain ownership
 until their exit is verified, including across `close()` calls.
 
-Edits to the target file are checked against its new header and declaration
-prefix. Changes to imported source files or compiled artifacts at the same
+Each file worker keeps one parsed snapshot and compares it with the current
+source on every request. Trial replacements leave the saved declaration
+checkpoints available for later targets. Collecting tactic feedback reuses the
+prepared environment but requests fresh tactic metadata from LeanInteract.
+Changes to imported source files or compiled artifacts at the same
 paths are **not automatically detected**. The caller must first prepare current
 dependencies, then supply a new `generation` token to existing MCP check,
 target, status, or proof-state tools, or to the corresponding Python methods.
@@ -174,9 +195,9 @@ and its prepared environment; independently verify installed source and run
 
 ## Benchmarks
 
-Warm cached checks run in tens of milliseconds versus roughly 2–4s for a
-full-file Lake check — about 9–14× faster for sequential same-file work. See
-[BENCHMARKS.md](BENCHMARKS.md) for methodology and full numbers.
+The [Mathlib comparison with Beam](BEAM.md#measurements) separates new
+candidates, replays and concurrent batches. See [BENCHMARKS.md](BENCHMARKS.md)
+for the earlier same-file comparison with full-file Lake checks.
 
 ## More
 

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from types import SimpleNamespace
+
 import pytest
 
 from lean_probe import errors, payloads
@@ -20,6 +23,48 @@ def test_segment_file_keeps_doc_comment_with_declaration():
     assert segments[0].text.startswith("/-- First theorem. -/")
     assert segments[0].start_line == 3
     assert segments[1].start_line == 7
+
+
+def test_attributed_lemma_ending_with_simp_list_is_its_own_segment():
+    first = "@[simp] lemma first (n : Nat) : n + 0 = n := by simp [Nat.add_zero]\n"
+    second = "theorem second (n : Nat) : n + 0 = n := first n\n"
+    _, segments = segment_file(first + "\n" + second)
+    assert [(s.name, s.text) for s in segments] == [("first", first), ("second", second)]
+
+
+def test_attribute_with_trailing_comment_stays_with_lemma():
+    first = "def previous := 1\n"
+    second = "/-- New lemma. -/\n@[simp default + 1] -- Raise priority.\nlemma next : True := trivial\n"
+    _, segments = segment_file(first + "\n" + second)
+    assert [s.text for s in segments] == [first, second]
+    assert segments[1].start_line == 3
+
+
+@pytest.mark.parametrize("sep", [" ", "\n", " -- apply rules\n"])
+def test_nested_attribute_arguments_stay_with_the_declaration(sep):
+    first = "def previous := 1\n"
+    attr = "@[simp, aesop safe (rule_sets := [SetLike])]"
+    second = f"/-- New lemma. -/\n{attr}{sep}lemma next : True := trivial\n"
+    _, segments = segment_file(first + "\n" + second)
+    assert [s.text for s in segments] == [first, second]
+    assert segments[1].start_line == 3
+    assert _looks_like_declaration(second)
+
+
+def test_line_comment_between_doc_and_declaration():
+    first = "def prev := 1\n"
+    second = "/-- Inverse. -/\n-- Why this type.\nnoncomputable def invFun := 1\n"
+    _, segments = segment_file(first + "\n" + second)
+    assert [s.text for s in segments] == [first, second]
+
+
+def test_module_doc_is_separate_from_replacement_command():
+    heading = "/-! ## Next section -/\n"
+    theorem = "theorem demo : True := trivial\n"
+    header, segments = segment_file(heading + "\n" + theorem)
+    assert header == heading
+    assert segments[0].text == theorem
+    assert segments[0].start_line == 3
 
 
 def test_segment_file_ignores_keywords_inside_comments_and_strings():
@@ -150,6 +195,9 @@ def test_hints_are_present_for_every_documented_code():
 def test_looks_like_declaration_guard():
     assert _looks_like_declaration("theorem t : True := by trivial") is True
     assert _looks_like_declaration("@[simp]\ntheorem t : True := rfl") is True
+    assert _looks_like_declaration("@[simp] theorem t : True := trivial")
+    assert _looks_like_declaration("@[simp] private lemma t : True := trivial")
+    assert _looks_like_declaration("mutual\ndef demo := 1\nend")
     assert _looks_like_declaration("  simp [foo]") is False
     assert _looks_like_declaration("by\n  exact h") is False
 
@@ -221,6 +269,43 @@ def test_check_target_reports_chunk_and_file_locations_on_failure(fake_backend, 
     assert payload["messages"][0]["file_start"] == {"line": 3, "column": 7}
     assert "-- ✗ error: unexpected token" in payload["feedback_lean"]
     assert state["servers"][0].runs[-1]["all_tactics"] is True
+
+
+def test_target_checks_parse_once_per_source_and_notice_same_size_edit(fake_backend, lean_project, monkeypatch):
+    from lean_probe import probe as module
+
+    fake_backend()
+    project, target = lean_project("def x := 1\ntheorem second : x = x := rfl\n")
+    seen = []
+
+    def count_parse(text):
+        seen.append(text)
+        return segment_file(text)
+
+    monkeypatch.setattr(module, "segment_file", count_parse)
+    probe = LeanProbe()
+    assert probe.prepare_file(target, theorem_id="second", cwd=project)["ok"]
+    assert probe.check_target(target, theorem_id="second")["cache"]["cache_hit"]
+    assert len(seen) == 1
+    stamp = target.stat()
+    target.write_text(seen[0].replace("1", "2"), encoding="utf-8")
+    os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert not probe.check_target(target, theorem_id="second")["cache"]["cache_hit"]
+    assert len(seen) == 2
+    assert probe.check_target(target, theorem_id="second", generation="new")["ok"]
+    assert len(seen) == 3
+
+
+def test_speculative_replacement_keeps_saved_prefix_for_other_targets(fake_backend, lean_project):
+    state = fake_backend()
+    _, target = lean_project("def x := 1\ndef y := x\ntheorem last : y = 1 := rfl\n")
+    probe = LeanProbe()
+    first = probe.check_target(target, theorem_id="last")
+    assert probe.check_target(target, theorem_id="x", replacement="def x := 2")["ok"]
+    again = probe.check_target(target, theorem_id="last")
+    assert again["cache"]["cache_hit"]
+    assert first["cache"]["env_before"] == again["cache"]["env_before"]
+    assert sum(r["cmd"].startswith("def y") for r in state["servers"][0].runs) == 1
 
 
 def test_check_target_success_does_not_rerun_with_tactics(fake_backend, lean_project):
@@ -410,6 +495,22 @@ def test_proof_state_without_sorry_is_not_ok(fake_backend, lean_project):
     assert state["success"] is True
     assert state["ok"] is False
     assert state["sorries"] == []
+
+
+def test_rejected_tactic_preserves_diagnostic_and_parent(fake_backend, lean_project, monkeypatch):
+    state = fake_backend()
+    project, _ = lean_project("")
+    probe = LeanProbe()
+    opened = probe.proof_state_from_code("theorem t : True := by sorry", cwd=project)
+    server = state["servers"][0]
+    parent = (opened["session_id"], opened["sorries"][0]["proof_state"])
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "run", lambda *a, **kw: SimpleNamespace(message="Type mismatch"))
+        step = probe.tactic_step(*parent, "exact 0")
+    assert step["success"] and not step["ok"]
+    assert step["proof_status"] == "Rejected" and step["proof_state"] is None
+    assert step["messages"] == [{"severity": "error", "message": "Type mismatch"}]
+    assert probe.tactic_step(*parent, "trivial")["ok"]
 
 
 def test_close_state_releases_session(fake_backend, lean_project):

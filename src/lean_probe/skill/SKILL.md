@@ -30,9 +30,9 @@ its `instructions` field, so a connected agent gets the essentials on connect.
 |---|---|---|
 | `lean_check` | You have a standalone Lean snippet (imports + code) and want to know if it is valid. The default tool. | Diagnostics and `ok` (valid, no `sorry`). |
 | `lean_check_target` | Checking or replacing one named declaration inside a project file; you want the fast warm-environment path. | Pass/fail plus Lean messages; optional tactics/`feedback_lean`. |
-| `lean_status` | Setup is uncertain, or you want to pay cold-start up front. | Readiness (project root, REPL, sessions); `warm=true` boots the REPL. |
+| `lean_status` | Setup is uncertain or you want to start the snippet worker. | Readiness (project root, REPL, sessions). `warm=true` starts the snippet REPL. |
 | `lean_proof_state` | Exploring a goal from code containing `sorry`. | A `session_id` and one proof-state id per `sorry`. |
-| `lean_tactic` | Applying one tactic to a proof state. | New goals/proof state, or `ok=true` when Completed. |
+| `lean_tactic` | Applying one tactic to a proof state. | Read `messages` and `proof_status`. Rejected has no successor. Completed gives `ok=true`. |
 | `lean_close_proof` | Finished with a proof-state session. | Releases the session's REPL process. |
 
 `lean_check` is the low-friction default: no file path or declaration name
@@ -85,12 +85,15 @@ full signature **and** body, e.g. `theorem foo : P := by ...`. A bare proof body
 is rejected with `error_code="replacement_not_a_declaration"`. When in doubt,
 pass the whole snippet to `lean_check` instead.
 
+The name selects the saved context. A replacement can change the name or
+statement and still elaborate. Compare the signature separately when refactoring.
+
 ## Latency
 
-The first call after startup pays cold-start (REPL boot plus import
-elaboration; tens of seconds for Mathlib). Allow a generous client timeout on
-the first call, or call `lean_status` with `warm=true` once to pre-boot.
-Subsequent `lean_check_target` calls on the same file reuse the warm environment.
+Allow a generous client timeout for REPL startup and imports. Calling
+`lean_status` with `warm=true` starts the snippet worker. Each file worker
+prepares its own imports and prior declarations on the first target check.
+Subsequent `lean_check_target` calls on the same file reuse that environment.
 Scoped declarations, including inline and stacked `... in` command wrappers,
 are handled by LeanProbe directly. Call the tools without patching their parser.
 Proof-state and session ids live only inside the running server process;
@@ -162,6 +165,26 @@ elaborates it as a unit. Targeting a name found inside a mutual block returns
 LeanProbe checks the submitted chunk against its prepared environment, not the
 whole project. Use `lake build`/CI for whole-file or whole-project acceptance.
 
+## Working alongside Lean Beam
+
+For a saved project, Beam offers position-based trials, concurrent requests,
+navigation and checkpoints. Use LeanProbe for snippets, named checks and
+interactive proof states. Both servers can be registered together. Keep a
+single loop on one server when possible to avoid duplicate warm workers.
+
+- Beam's `success` indicates execution. Even a tactic that leaves no goals
+  can contain `sorry`. Check the complete declaration for errors and placeholders.
+- Share source text across tools. Beam versions and handles are local to Beam.
+  LeanProbe sessions and proof states are local to LeanProbe.
+- After `lean_save` or `lean_close_save` changes an imported module, refresh
+  affected documents with Beam's `lean_refresh`. Supply a new project-wide
+  `generation` to LeanProbe before using it again, even for the same file.
+  Recreate old proof sessions. Keep the token stable for speculative trials.
+  Stop if cleanup fails. A document version alone cannot identify all imports.
+- Before an external build, drop affected Beam MCP workspaces with
+  `lean_drop_workspace` and stop any affected Beam CLI owners. Confirm cleanup.
+  Use a fresh LeanProbe generation once the dependencies are ready.
+
 ## Relation to lean-lsp MCP servers
 
 LeanProbe and LSP-backed servers such as `lean-lsp-mcp` are complementary. Use
@@ -205,8 +228,10 @@ The CLI flags map to env vars for MCP/process configuration:
 ### Tactic exploration
 
 1. `lean_proof_state` with a snippet containing `sorry`.
-2. `lean_tactic` with one tactic against a returned proof-state id; repeat until
-   `proof_status="Completed"`, or rewrite the declaration and `lean_check_target`.
+2. Run `lean_tactic` with one tactic. Read `messages` even if a successor is
+   returned. A `Rejected` step has `ok=false` and `proof_state=null`. Retry
+   from a valid parent. You can explore several branches from the same parent.
+   Continue until `proof_status="Completed"` or recheck the complete declaration.
 3. `lean_close_proof` when finished. If `error_code="session_dead"`, call
    `lean_proof_state` again.
 
@@ -218,14 +243,16 @@ a COMPLETE replacement declaration (signature + body), not a bare proof body, fo
 fast repeated checks of a project file. Treat success=false as an environment
 problem (read error_code + hint); treat success=true, ok=false as a Lean
 rejection and inspect messages. cwd is optional and auto-detected; on
-no_project_root pass cwd=<dir with lakefile>. The first call is slow (cold REPL);
-call lean_status warm=true to pre-boot. Run lake build as the final gate.
+no_project_root pass cwd=<dir with lakefile>. Allow time for first use of
+each file. Run lake build as the final gate.
 ```
 
 ## Connecting the server
 
-This skill describes how to *use* the LeanProbe MCP tools; the tools themselves
-come from the `lean-probe` MCP server. If the tools are not available, connect it:
+With a persistent installation, `lean-probe setup --client codex` or
+`lean-probe setup --client claude` registers the server and installs this skill.
+Add `--with-beam` to register an installed `lean-beam-mcp` too. Preview the
+commands with `--dry-run`. For a manual setup, connect the server as follows.
 
 ```bash
 pip install lean-probe                       # or run with no install: uvx lean-probe mcp
