@@ -16,6 +16,7 @@ import os
 import shutil
 import signal
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -453,7 +454,10 @@ def _install_shutdown_handlers(probe: LeanProbe) -> None:
 def _configure_stdio_logging() -> None:
     """Keep backend diagnostics off the JSON-RPC stream without changing the Python API."""
     try:
-        importlib.import_module("lean_interact")
+        # On Windows, LeanInteract logs long-path checks during its import,
+        # before we can replace its Rich handler. No RPC traffic has started.
+        with redirect_stdout(sys.stderr):
+            importlib.import_module("lean_interact")
     except Exception:
         # Missing backend dependencies remain structured tool errors. Configure
         # its logger even if a partial import already installed a stdout handler.

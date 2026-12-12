@@ -18,6 +18,7 @@
   skill installation. `--with-beam` registers an installed Beam server too
   and supplies its path to new LeanProbe registrations.
 - Keep first-use REPL setup logs on stderr so CLI checks produce valid JSON.
+  Route Windows import-time diagnostics away from the MCP stream.
 - Add `lean_probe.beam.run_at_target` for ordered trials through an explicit
   Beam MCP session. Preserve Beam's native execution results and reject stale
   document versions. All six existing LeanProbe MCP tools remain available.

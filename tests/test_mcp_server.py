@@ -143,11 +143,11 @@ def test_stdio_backend_warnings_preserve_pure_json_stdout():
     """Exercise the real backend logger in an isolated process without a Lean project."""
     script = """
 import json
+from lean_probe.mcp_server import _configure_stdio_logging
+_configure_stdio_logging()
 import lean_interact
 from lean_interact.utils import logger
-from lean_probe.mcp_server import _configure_stdio_logging
 original = lean_interact.LeanServer.run
-_configure_stdio_logging()
 _configure_stdio_logging()
 logger.warning('simulated REPL version mismatch')
 assert lean_interact.LeanServer.run is original
@@ -157,6 +157,24 @@ print(json.dumps({'jsonrpc': '2.0', 'result': 'ok'}))
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"jsonrpc": "2.0", "result": "ok"}
     assert result.stderr.count("simulated REPL version mismatch") == 1
+
+
+def test_stdio_import_chatter_goes_to_stderr(monkeypatch, capsys):
+    import logging
+
+    logger = logging.getLogger("lean_interact")
+    monkeypatch.setattr(logger, "handlers", [])
+    monkeypatch.setattr(logger, "propagate", True)
+
+    def noisy_import(name):
+        assert name == "lean_interact"
+        print("Windows long paths already enabled")
+
+    monkeypatch.setattr(mcp_server.importlib, "import_module", noisy_import)
+    mcp_server._configure_stdio_logging()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Windows long paths already enabled" in captured.err
 
 
 def test_stdio_missing_backend_still_configures_diagnostics(monkeypatch, capsys):
