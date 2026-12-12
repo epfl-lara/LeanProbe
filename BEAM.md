@@ -7,11 +7,10 @@ The [measurements](#measurements) show why both paths are useful.
 
 ## Install and connect
 
-Use a built Lake project with a pinned `lean-toolchain`. From the LeanProbe
-checkout, install into a persistent environment and choose a client.
+Use a built Lake project with a pinned `lean-toolchain`. Install into a persistent environment and choose a client.
 
 ```bash
-uv tool install .
+uv tool install --upgrade lean-probe
 lean-probe setup --client codex --dry-run
 lean-probe setup --client codex
 ```
@@ -29,6 +28,9 @@ for the project's exact toolchain, put `lean-beam-mcp` on PATH and run
 - Registration is per user. A failure can leave earlier steps in place. Correct
   the reported error and rerun setup. A plain package install changes no client
   settings. LeanInteract may fetch and build a matching REPL on first use.
+- For manual Codex registration, enable `supports_parallel_tool_calls = true`
+  in `[mcp_servers.lean-beam]` for independent trials. Sequence dependent
+  continuations. Python batches set concurrency through `parallelism`.
 - Beam is optional. The setup flag registers a local executable. It does not
   install Beam or modify the Lean toolchain. Check [Beam's compatibility policy](https://github.com/leanprover/lean-beam/blob/main/docs/COMPATIBILITY.md).
   At the tested revision the standalone window was 4.34–4.37, with 4.34.1,
@@ -36,9 +38,30 @@ for the project's exact toolchain, put `lean-beam-mcp` on PATH and run
   smoke test succeeded on 4.31.0. [LeanInteract's version list](https://github.com/augustepoiroux/LeanInteract#key-features)
   describes its backend. LeanProbe has no equivalent full test matrix yet.
 
-## Run a named batch from Python
+## Compare proof bodies
 
-For Python imports, install `python -m pip install .` in the environment running
+Use [`check_many`](README.md#compare-proofs) for a fixed statement. The
+fresh Lean audit handles the saved signature and transitive axioms. For
+repeated calls, share a running Beam session in Python.
+
+```python
+from lean_probe import LeanProbe
+from lean_probe.beam import beam_session
+
+
+async def compare():
+    probe = LeanProbe()
+    async with beam_session() as session:
+        return await probe.acheck_many(
+            "Demo/Main.lean", theorem_id="demo",
+            proofs=["by trivial", "by exact 0"], engine="beam",
+            session=session, measure_heartbeats=True,
+        )
+```
+
+## Run a named batch of full commands from Python
+
+For Python imports, install `python -m pip install -U lean-probe` in the environment running
 your program. A standalone `uv tool` installation has its own interpreter.
 Suppose the saved file `Demo/Main.lean` in the current project contains
 `theorem demo : True := trivial`. The following tries two commands at that point.
@@ -84,9 +107,56 @@ It does not connect to another client's running Beam process.
    rejections stay in input order. Inspect `batch.sync` for document diagnostics
    and `batch.results` for the original execution results.
 
+## Coordinate dependency changes
+
+After saving a change to `Demo/Dep.lean`, run this inside an async function
+with your existing LeanProbe instance and Beam session.
+
+```python
+from lean_probe.beam import refresh_dependencies
+
+refresh = await refresh_dependencies(
+    probe, session, cwd=".",
+    checkpoints=["Demo/Dep.lean"], importers=["Demo/Main.lean"],
+)
+print(refresh["generation"])
+```
+
+Pass dependencies in build order. Each **checkpoint writes compiled artifacts**
+through Beam's `lean_save`. Omit `checkpoints` if the artifacts are ready.
+LeanProbe retires this project's workers, refreshes the specified importers in
+Beam and activates a new generation only after all steps succeed. Reopen
+searches and resolve positions again. Other processes and Beam sessions need
+their own refresh. Concurrent external writes to build artifacts are unsupported.
+
+A partial failure can leave artifacts on disk. The affected LeanProbe instance
+blocks reuse with `dependency_refresh`. Retry the operation or finish an external
+rebuild and call `probe.close_project(root)`. Check the returned `success`.
+
+## Branch from a saved position
+
+Place the cursor at a tactic using zero-based LSP coordinates. The initial
+tactic should leave goals open. For a conjunction with two goals provable by
+`trivial`, try the following inside a Beam session.
+
+```python
+from lean_probe.beam import beam_search
+
+async with beam_search(session, "Demo/Main.lean", line=8, character=2, tactic="constructor") as tree:
+    left = await tree.step(tree.root, "trivial")
+    done = await tree.step(left, "trivial", linear=True)
+    alternative = await tree.step(tree.root, "all_goals trivial")
+    print(done.result, alternative.tactics)
+    await tree.release(alternative)
+```
+
+A normal step forks. Linear steps consume their parent. Exiting the block
+releases remaining handles. Recheck completed terms with `check_many` or
+[`verify_versions`](README.md#verify-across-lean-versions) before accepting them.
+
 ## What to trust
 
-**A name selects a context.** Both engines accepted a replacement that changed
+**A name selects a context for raw commands.** Both engines accepted a replacement that changed
 the original theorem to `True`, and one with another name. Both rejected a type
 error, unsolved goals, use of a later theorem and the tested circular proof.
 The bridge accepts complete commands and deliberately supplies no synthetic
@@ -117,7 +187,31 @@ the existing LeanProbe worker accepting 11 and rejecting 12.
    `lake env lean` all accepted only 12. The old LeanProbe session was invalid.
    We did not reproduce the previously reported macOS cleanup restriction on Linux.
 
+## Audited batches on Mathlib
+
+On Mathlib [`56a00585`](https://github.com/leanprover-community/mathlib4/tree/56a005855ea17e0b0958f73ec801ae140b0a1679)
+with Lean 4.35.0, we tried four terms per target using `check_many` with
+heartbeat measurement. For each original term `p`, the inputs were `p`,
+`by sorry`, `by skip` and `by exact p`. The shared audit rejected the placeholder
+and open goals. Both engines accepted both eligible terms at every target.
+Fresh full-file checks with `verify_versions` passed on all four originals.
+
+| Declaration | File lines | Original term | Audit heartbeats | LeanInteract batch | Beam batch |
+|---|---:|---|---:|---:|---:|
+| `one_div_nonpos` | 1,473 | `one_div a ▸ inv_nonpos` | 104 | 9.15 s | 6.51 s |
+| `Set.coe_comp_rangeFactorization` | 1,421 | `rfl` | 47 | 7.56 s | 5.69 s |
+| `List.of_mem_filter` | 1,194 | `(mem_filter.1 h).2` | 40 | 8.58 s | 6.45 s |
+| `Pi.map_id'` | 1,273 | `rfl` | 29 | 4.94 s | 5.08 s |
+
+These are single observations including the audit and first use of each file.
+We started a new LeanInteract worker per file, shared one Beam session and
+ran LeanInteract first. Treat these as examples of end-to-end costs. The
+order and different startup conditions limit direct speed comparisons.
+
 ## Measurements
+
+The following measurements cover warm full-command checks. They exclude the
+fresh Lean audit in `check_many` and the full-file work in `verify_versions`.
 
 Warm wall time in milliseconds on one Linux x86-64 workstation, shown as
 **median / p95**. Each row counts requests or entire batches per engine.
@@ -231,26 +325,3 @@ These new Linux runs do not establish the exact earlier Mac timings.
   tactic text and empty stderr. The extra work can slow failures and feedback.
 - After updating three examples for Mathlib 4.35, all seven repository
   benchmark files passed Lake and Beam sync and all 40 LeanProbe targets passed.
-
-## Next update
-
-1. **Make proof-only trials the first release priority.** Add a Python
-   `check_many(file, theorem_id, proofs=…, engine=…)` alongside existing
-   full-command checks. Start with one unambiguous theorem or lemma. Use Lean's
-   parser to replace only the proof, preserve wrappers, attributes and binders,
-   reject trailing commands, and compare the elaborated declaration name and
-   type in the same environment. Reject unsupported forms explicitly. Tests
-   must catch an easier statement, renamed theorem, extra declaration, nested
-   `:=`, open goals, `sorry`, `admit` and forbidden axioms on both paths.
-2. **Make a batch safe to retry.** Keep results in order with separate fields
-   for execution failure, elaboration, proof completeness and verification.
-   Choose the engine explicitly. Default to one LeanInteract worker, allow
-   bounded parallel Beam trials, and invalidate a batch if the document or
-   build changes. Coordinate checkpoint, importer refresh, and LeanProbe
-   generation as one Python operation. Repeat the 11→12 test in CI and reject
-   stale handles. Avoid caching timeouts or errors as mathematical results.
-3. **Measure before adding automation.** Exercise a pre-Beam pin and a shared
-   pin in CI, include clean installs and report first-use, new, repeated and
-   failed trials separately. Add optional heartbeat estimates and axiom
-   reports with toolchain provenance. Verify finalists independently on every
-   required pin. Keep navigation in Beam and search policy in the caller.

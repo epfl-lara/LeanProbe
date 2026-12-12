@@ -63,6 +63,9 @@ def setup_client(client: str, *, with_beam: bool, dry_run: bool) -> None:
         args.append(name)
         if name == "lean-probe":
             args.extend(["--env", "LEAN_PROBE_AUTO_BUILD=0"])
+            if with_beam:
+                # A desktop client may not inherit the invoking shell's PATH.
+                args.extend(["--env", f"LEAN_PROBE_BEAM_PATH={servers['lean-beam'][0]}"])
         args.extend(["--", *command])
         if dry_run:
             print(f"[dry-run] {shlex.join(args)}")

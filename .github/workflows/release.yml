@@ -22,17 +22,20 @@ jobs:
           python -m pip install -U pip build twine
           python -m build
           python -m twine check dist/*
-      - name: Assert the bundled skill shipped
+      - name: Check release version and bundled assets
         run: |
-          python - <<'PY'
-          import glob, sys, tarfile, zipfile
-          need = "lean_probe/skill/SKILL.md"
-          whl = glob.glob("dist/*.whl")[0]
-          assert need in zipfile.ZipFile(whl).namelist(), f"{need} missing from {whl}"
-          sdist = glob.glob("dist/*.tar.gz")[0]
-          with tarfile.open(sdist) as tf:
-              assert any(n.endswith("src/" + need) for n in tf.getnames()), f"{need} missing from {sdist}"
-          print("OK: skill bundled in", whl, "and", sdist)
-          PY
+          python - <<'PYTHON'
+          import os, tarfile, tomllib, zipfile
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          assert os.environ["GITHUB_REF_NAME"] == f"v{version}", "Tag and package version differ"
+          wheel, = Path("dist").glob("*.whl")
+          sdist, = Path("dist").glob("*.tar.gz")
+          with zipfile.ZipFile(wheel) as archive, tarfile.open(sdist) as source:
+              for name in ("lean_probe/skill/SKILL.md", "lean_probe/Inspect.lean", "lean_probe/py.typed"):
+                  assert name in archive.namelist(), f"{name} missing from {wheel}"
+                  assert any(n.endswith("/src/" + name) for n in source.getnames()), f"{name} missing from {sdist}"
+          PYTHON
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

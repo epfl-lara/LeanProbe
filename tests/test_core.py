@@ -58,6 +58,11 @@ def test_line_comment_between_doc_and_declaration():
     assert [s.text for s in segments] == [first, second]
 
 
+def test_explicit_qualified_name_precedes_short_fallback():
+    _, segments = segment_file("theorem t : True := trivial\ntheorem N.t : True := trivial\n")
+    assert _find_segment(segments, "N.t") == segments[1]
+
+
 def test_module_doc_is_separate_from_replacement_command():
     heading = "/-! ## Next section -/\n"
     theorem = "theorem demo : True := trivial\n"

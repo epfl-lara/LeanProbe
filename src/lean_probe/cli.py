@@ -12,11 +12,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import redirect_stdout
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, verify_versions
 from .probe import LeanProbe
 
 
@@ -65,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--cwd", default="", help="Lean project working directory")
-    common.add_argument("--timeout-s", type=int, default=90, help="LeanInteract request timeout")
+    common.add_argument("--timeout-s", type=int, default=90, help="Timeout per request or whole batch audit in seconds")
     common.add_argument("--auto-build", action="store_true", help="Let LeanInteract build the Lean project")
     common.add_argument("--local-repl-path", default="", help="Use a specific local Lean REPL checkout")
     common.add_argument("--lake-path", default="lake", help="Path to lake executable")
@@ -87,6 +88,29 @@ def build_parser() -> argparse.ArgumentParser:
     check_target.add_argument("--replacement-file", default="")
     check_target.add_argument("--with-feedback", action="store_true", help="Include tactics and feedback_lean")
     check_target.add_argument("--include-tactics", action="store_true")
+
+    batch = sub.add_parser(
+        "check-many",
+        parents=[common],
+        help="Audit alternative proof bodies for one theorem",
+        description="Try proof terms for a fixed statement. Exit 0 only when every term passes.",
+    )
+    batch.add_argument("file_path")
+    batch.add_argument("name")
+    batch.add_argument("--proof", action="append", required=True, help="Lean proof term, repeat for alternatives")
+    batch.add_argument("--engine", choices=("lean_interact", "beam"), default="lean_interact")
+    batch.add_argument("--parallelism", type=int, default=8, help="Maximum concurrent Beam calls")
+    batch.add_argument("--measure-heartbeats", action="store_true")
+
+    versions = sub.add_parser("verify-versions", help="Verify a proof in multiple built, pinned Lake projects")
+    versions.add_argument("file_path", help="Same project-relative file in every checkout")
+    versions.add_argument("name")
+    versions.add_argument("--proof", required=True)
+    versions.add_argument("--project", action="append", required=True, help="Lake project root, repeat per checkout")
+    versions.add_argument("--parallelism", type=int, default=1)
+    versions.add_argument("--timeout-s", type=int, default=120, help="Per Lean process timeout")
+    versions.add_argument("--lake-path", default="lake", help="Use the Elan proxy to switch tools by project")
+    versions.add_argument("--pretty", action="store_true")
 
     prepare = sub.add_parser("prepare", parents=[common], help="Warm imports and optional prior declarations")
     prepare.add_argument("file_path")
@@ -310,6 +334,22 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
+    # LeanInteract may announce first-time REPL setup on stdout. Reserve
+    # stdout for the JSON response and keep diagnostics visible on stderr.
+    try:
+        with redirect_stdout(sys.stderr):
+            payload = _run_probe_command(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    _emit(payload, pretty=bool(getattr(args, "pretty", False)))
+    if args.command in {"check-many", "verify-versions"}:
+        return 0 if payload.get("ok") else 1
+    if args.command == "status":
+        return 0 if payload.get("available") else 1
+    return 0 if payload.get("success") else 1
+
+
+def _run_probe_command(args: argparse.Namespace) -> dict[str, Any]:
     probe = _probe_from_args(args)
     try:
         if args.command == "status":
@@ -340,6 +380,27 @@ def main(argv: list[str] | None = None) -> int:
                     include_tactics=args.include_tactics,
                     timeout_s=args.timeout_s,
                 )
+        elif args.command == "check-many":
+            payload = probe.check_many(
+                args.file_path,
+                theorem_id=args.name,
+                proofs=args.proof,
+                engine=args.engine,
+                cwd=args.cwd or None,
+                timeout_s=args.timeout_s,
+                parallelism=args.parallelism,
+                measure_heartbeats=args.measure_heartbeats,
+            )
+        elif args.command == "verify-versions":
+            payload = verify_versions(
+                args.file_path,
+                theorem_id=args.name,
+                proof=args.proof,
+                projects=args.project,
+                timeout_s=args.timeout_s,
+                parallelism=args.parallelism,
+                lake_path=args.lake_path,
+            )
         elif args.command == "prepare":
             payload = probe.prepare_file(
                 args.file_path,
@@ -356,13 +417,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             raise SystemExit(f"Unknown command: {args.command}")
+        return payload
     finally:
         probe.close()
-
-    _emit(payload, pretty=bool(getattr(args, "pretty", False)))
-    if args.command == "status":
-        return 0 if payload.get("available") else 1
-    return 0 if payload.get("success") else 1
 
 
 if __name__ == "__main__":

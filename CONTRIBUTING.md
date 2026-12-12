@@ -22,10 +22,20 @@ python -m build
 python -m twine check dist/*
 ```
 
-Run the optional real LeanInteract smoke test with:
+The integration suite builds disposable Lake projects. It exercises the Lean
+audit and LeanInteract, plus Beam if `lean-beam-mcp` is on PATH. For an existing
+matching REPL checkout, set `LEAN_PROBE_LOCAL_REPL_PATH`.
 
 ```bash
 LEAN_PROBE_RUN_INTEGRATION=1 python -m pytest tests/test_integration.py -q
+```
+
+For the multi-version regression, install the desired toolchains with Elan
+and point `LEAN_PROBE_LAKE_PATH` at its proxy. For example, run
+
+```bash
+LEAN_PROBE_RUN_INTEGRATION=1 LEAN_PROBE_TEST_PINS=4.31.0,4.35.0 \
+  LEAN_PROBE_LAKE_PATH="$HOME/.elan/bin/lake" python -m pytest tests/test_integration.py -q
 ```
 
 ## Development Notes

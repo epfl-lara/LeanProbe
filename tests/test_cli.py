@@ -151,3 +151,14 @@ def test_cli_version_uses_package_version(capsys):
     except SystemExit as exc:
         assert exc.code == 0
     assert capsys.readouterr().out.strip() == f"lean-probe {__version__}"
+
+
+def test_cli_keeps_first_run_diagnostics_off_stdout(monkeypatch, capsys):
+    def noisy(self, *args, **kwargs):
+        print("Updated version-specific REPL cache")
+        return {"success": True, "ok": True}
+
+    monkeypatch.setattr(cli.LeanProbe, "check_many", noisy)
+    assert cli.main(["check-many", "File.lean", "demo", "--proof", "trivial"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["ok"] and "REPL cache" in captured.err

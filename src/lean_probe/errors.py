@@ -11,6 +11,7 @@ from __future__ import annotations
 class ErrorCode:
     """Catalog of every ``error_code`` LeanProbe can emit."""
 
+    DEPENDENCY_REFRESH = "dependency_refresh"
     TIMEOUT = "timeout"
     LEAN_INTERACT_START_FAILED = "lean_interact_start_failed"
     LEAN_INTERACT_UNAVAILABLE = "lean_interact_unavailable"
@@ -24,11 +25,14 @@ class ErrorCode:
     REPLACEMENT_NOT_A_DECLARATION = "replacement_not_a_declaration"
     HEADER_FAILED = "header_failed"
     PRIOR_DECL_FAILED = "prior_decl_failed"
+    ORIGINAL_DECL_FAILED = "original_decl_failed"
+    AUDIT_FAILED = "audit_failed"
     BACKEND_ERROR = "backend_error"
 
 
 # Every code the contract documents, for tests/instructions to stay in sync.
 ALL_ERROR_CODES = (
+    ErrorCode.DEPENDENCY_REFRESH,
     ErrorCode.NO_PROJECT_ROOT,
     ErrorCode.FILE_NOT_FOUND,
     ErrorCode.TARGET_NOT_FOUND,
@@ -37,6 +41,8 @@ ALL_ERROR_CODES = (
     ErrorCode.LEAN_INTERACT_START_FAILED,
     ErrorCode.HEADER_FAILED,
     ErrorCode.PRIOR_DECL_FAILED,
+    ErrorCode.ORIGINAL_DECL_FAILED,
+    ErrorCode.AUDIT_FAILED,
     ErrorCode.DEAD_SERVER,
     ErrorCode.SESSION_DEAD,
     ErrorCode.SESSION_CLEANUP_FAILED,
@@ -73,6 +79,8 @@ def _error_code_for_message(error: str) -> str:
     lowered = str(error or "").lower()
     if not lowered:
         return ""
+    if lowered.startswith("dependency refresh"):
+        return ErrorCode.DEPENDENCY_REFRESH
     if "session cleanup failed" in lowered:
         return ErrorCode.SESSION_CLEANUP_FAILED
     if _timeout_error_text(lowered):
@@ -96,7 +104,17 @@ def _error_code_for_message(error: str) -> str:
     return ErrorCode.BACKEND_ERROR
 
 
+class AuditError(ValueError):
+    """Keep diagnostics from Lean distinct from process or transport failures."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def _error_code_for_exception(exc: BaseException) -> str:
+    if isinstance(exc, AuditError):
+        return exc.code
     if _timeout_exception(exc):
         return ErrorCode.TIMEOUT
     return _error_code_for_message(str(exc))
@@ -136,6 +154,8 @@ def hint_for_code(code: str, *, searched: list[str] | None = None) -> str:
         return "The Lean REPL process died. Retry; for proof states call lean_proof_state again."
     if code == ErrorCode.UNKNOWN_SESSION:
         return "That session id is unknown (the server restarted). Call lean_proof_state to create a new one."
+    if code == ErrorCode.DEPENDENCY_REFRESH:
+        return "Wait for the refresh to finish or retry it. After an external rebuild, call close_project."
     if code == ErrorCode.SESSION_CLEANUP_FAILED:
         return (
             "A worker could not be verified stopped; ownership and the previous generation remain retained. "
@@ -150,6 +170,10 @@ def hint_for_code(code: str, *, searched: list[str] | None = None) -> str:
         return "The file's imports/header failed to elaborate. Confirm the project provides those imports."
     if code == ErrorCode.PRIOR_DECL_FAILED:
         return "A declaration before the target failed to elaborate; fix earlier declarations first."
+    if code == ErrorCode.ORIGINAL_DECL_FAILED:
+        return "Choose one theorem or lemma with a simple := proof. Fix the saved declaration first (by sorry is OK)."
+    if code == ErrorCode.AUDIT_FAILED:
+        return "Check the project's pinned Lean and the audit diagnostics. Use check_target for older unsupported pins."
     if code == ErrorCode.BACKEND_ERROR:
         return "The Lean backend reported an unexpected error; inspect `error` for details."
     return ""

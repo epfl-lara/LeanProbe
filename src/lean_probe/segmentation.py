@@ -392,10 +392,12 @@ def _find_segment(segments: list[LeanIncrementalSegment], theorem_id: str) -> Le
     wanted = str(theorem_id or "").strip()
     if not wanted:
         return None
-    short = wanted.split(".")[-1]
     for segment in segments:
-        if segment.name in {wanted, short}:
+        if segment.name == wanted:
             return segment
+    if "." in wanted:
+        short = wanted.split(".")[-1]
+        return next((s for s in segments if s.name == short), None)
     return None
 
 

@@ -1,15 +1,30 @@
 # Changelog
 
-## 0.4.1.dev0 - Development
+## 0.5.0 - 2026-12-12
 
+- Add `LeanProbe.check_many` and `acheck_many` with LeanInteract and Beam.
+  Lean parses the saved theorem, checks the elaborated statement and reports
+  transitive axiom dependencies and optional elaboration heartbeats.
+- Add `verify_versions` for fresh audits and full-file checks across pinned
+  Lake projects. Both workflows are available through Python, the CLI
+  (`check-many`, `verify-versions`) and MCP (`lean_check_many`, `lean_verify_versions`).
+- Add `refresh_dependencies` for ordered Beam checkpoints and importer refresh
+  coordinated with LeanProbe worker retirement and project generations.
+- Add context-managed LeanInteract and Beam proof searches with explicit
+  branching, linear continuation and release. Raise `API_REVISION` to 2.
+- Include the Lean audit helper in source and wheel distributions. Require
+  MCP Python SDK 1.24 or later in the 1.x series.
 - Add opt-in `lean-probe setup --client codex|claude` for MCP registration and
-  skill installation. `--with-beam` registers an installed Beam server too.
+  skill installation. `--with-beam` registers an installed Beam server too
+  and supplies its path to new LeanProbe registrations.
+- Keep first-use REPL setup logs on stderr so CLI checks produce valid JSON.
 - Add `lean_probe.beam.run_at_target` for ordered trials through an explicit
   Beam MCP session. Preserve Beam's native execution results and reject stale
-  document versions. The six LeanProbe MCP tool names are unchanged.
+  document versions. All six existing LeanProbe MCP tools remain available.
 - Keep one parsed source per file worker and retain saved checkpoints across
   speculative replacements. Support inline attributes on replacements and
-  fix boundaries around module headings, annotated lemmas and line comments.
+  fix boundaries around module headings, nested attributes, annotated lemmas
+  and line comments. Prefer exact target names over short-name fallbacks.
 - Preserve tactic diagnostics including message-only rejections. Request fresh
   tactic metadata to avoid stale positions and pretty-printer stalls on edits.
 - Update the heap, treap and weighted graph benchmark examples for Mathlib 4.35.

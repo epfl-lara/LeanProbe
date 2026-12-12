@@ -57,6 +57,8 @@ def test_mcp_public_names_are_the_redesigned_set():
     assert TOOL_NAMES == [
         "lean_check",
         "lean_check_target",
+        "lean_check_many",
+        "lean_verify_versions",
         "lean_status",
         "lean_proof_state",
         "lean_tactic",

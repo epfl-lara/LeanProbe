@@ -8,6 +8,7 @@ set. ``lean_check`` is the low-friction default (verify any snippet);
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import importlib
 import logging
@@ -18,7 +19,8 @@ import sys
 from pathlib import Path
 from typing import Annotated, Any
 
-from . import __version__
+from . import __version__, verify_versions
+from .audit import DEFAULT_AXIOMS
 from .errors import ALL_ERROR_CODES
 from .probe import (
     DEFAULT_MAX_CODE_SESSIONS,
@@ -44,6 +46,8 @@ MCP_SERVER_NAME = "lean-probe"
 TOOL_NAMES = [
     "lean_check",
     "lean_check_target",
+    "lean_check_many",
+    "lean_verify_versions",
     "lean_status",
     "lean_proof_state",
     "lean_tactic",
@@ -61,11 +65,18 @@ SERVER_INSTRUCTIONS = (
     "- Check or replace a declaration inside a project file: `lean_check_target` with `file`\n"
     "  and `name` (and optional `replacement`); it reuses the file's warm prior environment,\n"
     "  so repeated checks of the same file are very fast.\n"
+    "- For a saved theorem or lemma, pass proof terms alone to lean_check_many. Lean checks the\n"
+    "  original type and axiom dependencies first. Choose engine=beam only if lean-beam-mcp is installed.\n"
+    "  Read ordered results, including error and status. Heartbeats are local estimates.\n"
+    "  timeout_s covers the entire audit. Split slow batches or increase the timeout.\n"
+    "  original_decl_failed means fix the saved statement or proof. audit_failed means check the pin and helper.\n"
+    "- lean_verify_versions checks a single term and the full file in each prepared pinned project.\n"
+    "  Use the same project-relative file and name. Require aggregate ok, then run lake build.\n"
     "- Explore a goal tactic by tactic: `lean_proof_state` -> `lean_tactic` -> `lean_close_proof`.\n"
     "  Check messages even on incomplete steps. Rejected means no successor. Retry from a valid parent.\n"
     "- Check readiness with `lean_status`. Pass warm=true to start the snippet worker.\n"
     "- Workers are bounded per session family; lean_status reports the configured limits.\n"
-    "- generation on check/target/status/state is an optional caller-owned dependency/build\n"
+    "- generation on check/target/check_many/status/state is an optional caller-owned dependency/build\n"
     "  identity. Change it after preparing changed imports, toolchains, or build options to\n"
     "  discard that project's warm workers. LeanProbe never checks dependency freshness or\n"
     "  builds imports automatically by default. Omitting generation retains the active token.\n"
@@ -73,6 +84,7 @@ SERVER_INSTRUCTIONS = (
     "  project generation here. Handles and proof-state IDs belong to different processes.\n"
     "- Scoped declaration parsing and response transport are native; no client parser patches\n"
     "  are needed for inline or stacked command wrappers.\n"
+    "- dependency_refresh means wait for refresh or retry a failed one before using the project.\n"
     "- session_cleanup_failed means worker exit could not be verified. Ownership and the\n"
     "  previous generation remain retained; arrange termination and retry cleanup.\n"
     "\n"
@@ -86,12 +98,13 @@ SERVER_INSTRUCTIONS = (
     "READING RESULTS (two levels):\n"
     "- success = did the tool run. false = an environment problem (no project root, file not\n"
     "  found, timeout, REPL crash); read error_code + hint and fix that first.\n"
-    "- ok = did Lean accept the code. success=true with ok=false is a real Lean result —\n"
+    "- For batches and versions, ok requires every result to pass including the axiom policy.\n"
+    "- For ordinary checks, ok = did Lean accept the code. success=true with ok=false is a real Lean result —\n"
     "  inspect `messages`. ok=true means it elaborated with NO errors and NO sorry; warnings\n"
     "  alone do not flip ok. Scope is the submitted code plus its environment, not the whole\n"
     "  project, so `lake build` remains the final gate.\n"
     "\n"
-    "REPLACEMENT must be a COMPLETE declaration (full signature AND body), e.g.\n"
+    "lean_check_target REPLACEMENT must be a COMPLETE declaration (full signature AND body), e.g.\n"
     "'theorem foo : P := by ...', never a bare proof body. A bare body is rejected with\n"
     'error_code="replacement_not_a_declaration". When in doubt, use lean_check on the\n'
     "whole snippet. The target selects a context. Check that the replacement preserves the statement.\n"
@@ -130,7 +143,9 @@ WithFeedback = Annotated[
 ]
 TimeoutS = Annotated[
     int,
-    ParamField(description="LeanInteract request timeout in seconds (the first Mathlib call may need most of it)."),
+    ParamField(
+        description="Seconds per backend request or fresh Lean process. The audit covers all proof terms together."
+    ),
 ]
 IncludeTactics = Annotated[
     bool,
@@ -288,6 +303,64 @@ def create_server(probe: LeanProbe | None = None) -> Any:
             include_tactics=include_tactics,
             timeout_s=timeout_s,
             generation=generation or None,
+        )
+
+    @mcp.tool(annotations=read_only)
+    async def lean_check_many(
+        file: File,
+        name: Name,
+        proofs: list[str],
+        cwd: Cwd = "",
+        engine: str = "lean_interact",
+        parallelism: int = 8,
+        measure_heartbeats: bool = False,
+        allowed_axioms: list[str] | None = None,
+        timeout_s: TimeoutS = 90,
+        generation: Generation = "",
+    ) -> dict[str, Any]:
+        """Try proof terms such as 'by rfl' for a saved theorem or lemma with a fixed statement.
+
+        Choose lean_interact or beam. Each result includes axiom dependencies when available.
+        The default allows propext, Classical.choice and Quot.sound. sorryAx always fails.
+        With measure_heartbeats, best_index selects the cheapest accepted term in this audit.
+        """
+        return await active_probe.acheck_many(
+            file,
+            theorem_id=name,
+            proofs=proofs,
+            cwd=cwd or None,
+            engine=engine,
+            parallelism=parallelism,
+            measure_heartbeats=measure_heartbeats,
+            allowed_axioms=DEFAULT_AXIOMS if allowed_axioms is None else allowed_axioms,
+            timeout_s=timeout_s,
+            generation=generation or None,
+        )
+
+    @mcp.tool(annotations=read_only)
+    async def lean_verify_versions(
+        file: File,
+        name: Name,
+        proof: str,
+        projects: list[str],
+        parallelism: int = 1,
+        allowed_axioms: list[str] | None = None,
+        timeout_s: TimeoutS = 120,
+    ) -> dict[str, Any]:
+        """Audit one proof term and compile the full file in each built Lake root with an exact Lean pin.
+
+        Pass a shared project-relative file path. Check each result and the aggregate ok for matching signatures.
+        """
+        return await asyncio.to_thread(
+            verify_versions,
+            file,
+            theorem_id=name,
+            proof=proof,
+            projects=projects,
+            parallelism=parallelism,
+            timeout_s=timeout_s,
+            lake_path=active_probe.lake_path,
+            allowed_axioms=DEFAULT_AXIOMS if allowed_axioms is None else allowed_axioms,
         )
 
     @mcp.tool(annotations=read_only_idempotent)

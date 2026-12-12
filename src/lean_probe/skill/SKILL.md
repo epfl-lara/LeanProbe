@@ -6,7 +6,7 @@ description: >-
   (no errors, no `sorry`), iterate on a declaration inside a Lake/Mathlib
   project, test a replacement proof candidate, or explore a goal tactic by
   tactic — far faster than `lake build`. Covers the lean_check /
-  lean_check_target / lean_status / lean_proof_state / lean_tactic /
+  lean_check_target / lean_check_many / lean_verify_versions / lean_status / lean_proof_state / lean_tactic /
   lean_close_proof tools, reading `success` vs `ok`, the error codes, and how
   `cwd` is resolved. Requires the `lean-probe` MCP server to be connected.
 ---
@@ -30,6 +30,8 @@ its `instructions` field, so a connected agent gets the essentials on connect.
 |---|---|---|
 | `lean_check` | You have a standalone Lean snippet (imports + code) and want to know if it is valid. The default tool. | Diagnostics and `ok` (valid, no `sorry`). |
 | `lean_check_target` | Checking or replacing one named declaration inside a project file; you want the fast warm-environment path. | Pass/fail plus Lean messages; optional tactics/`feedback_lean`. |
+| `lean_check_many` | Try proof bodies with a fixed theorem statement. | Ordered results, axioms and optional heartbeat estimates. |
+| `lean_verify_versions` | Recheck a term across built, pinned Lake projects. | Per-project audit, compilation status and aggregate agreement. |
 | `lean_status` | Setup is uncertain or you want to start the snippet worker. | Readiness (project root, REPL, sessions). `warm=true` starts the snippet REPL. |
 | `lean_proof_state` | Exploring a goal from code containing `sorry`. | A `session_id` and one proof-state id per `sorry`. |
 | `lean_tactic` | Applying one tactic to a proof state. | Read `messages` and `proof_status`. Rejected has no successor. Completed gives `ok=true`. |
@@ -40,6 +42,36 @@ needed. Reach for `lean_check_target` when you are iterating on one declaration
 inside a project file, because it reuses the file's warm prior environment and is
 typically tens of milliseconds after the first call.
 
+## Proof bodies and version checks
+
+Use `lean_check_many(file, name, proofs=["by rfl", "by omega"])` for a unique,
+as-written theorem or lemma with a simple `:=` body. The original must elaborate
+(a saved `by sorry` is fine). Lean parses the body boundary and checks the
+elaborated name, universe parameters and type. Extra commands are rejected.
+A fresh Lean audit checks the candidates before submitting eligible ones to
+`engine="lean_interact"` or `engine="beam"` (requires `lean-beam-mcp` on PATH).
+Only the Beam calls run concurrently, bounded by `parallelism`. Prepare imports first.
+The timeout covers the entire fresh audit, including the prefix and every term.
+If it expires, all rows report a tool error. Split the batch or increase `timeout_s`.
+
+Inspect `results` in input order. Each row has an `index`, `status` (accepted,
+rejected or error), `ok` and `error`. Check `engine_checked` and `messages` when present.
+`axioms` lists transitive dependencies for elaborated terms. The default
+`allowed_axioms` are `propext`, `Classical.choice` and `Quot.sound`. An empty list
+requires no axioms. `sorryAx` always fails. With `measure_heartbeats=true`,
+`best_index` picks the cheapest accepted term by local elaboration heartbeats.
+A null index means measurement is off or no term passed. These estimates depend on
+the Lean version and environment. Use the intended evaluator for official scores.
+
+Call `lean_verify_versions(file, name, proof, projects)` with one project-relative
+file and separate prebuilt Lake roots. Use Elan's lake proxy and exact release or
+RC pins. This checks the term and compiles the in-memory file with its suffix in
+each project. Require top-level `ok` for matching names, identical saved signatures
+and passing rows. Other declarations may still have warnings or placeholders.
+Both tools run trusted Lean code and leave source files unchanged.
+A `dependency_refresh` error means the project is being refreshed or refresh failed.
+Wait for completion or have the owner retry refresh before reusing its workers.
+
 ## Reading Results
 
 Every tool returns a JSON object. Read two fields, in order:
@@ -48,7 +80,7 @@ Every tool returns a JSON object. Read two fields, in order:
   root, file not found, timeout, REPL crash). Read `error_code` and `hint` and
   fix that first; do not interpret it as a Lean result.
 - `ok`: did Lean accept the code. `success=true` with `ok=false` is a real Lean
-  rejection — inspect `messages`. `ok=true` means it elaborated with no errors
+  rejection or policy failure. Inspect `messages`, `error` and per-row `results`. `ok=true` means it elaborated with no errors
   and no `sorry`; warnings alone do not flip `ok`.
 
 Scope is the submitted code plus its prepared environment, not the whole
@@ -67,7 +99,11 @@ Codes: `no_project_root`, `file_not_found`, `target_not_found`,
 `replacement_not_a_declaration`, `lean_interact_unavailable`,
 `lean_interact_start_failed`, `header_failed`, `prior_decl_failed`,
 `dead_server`, `session_dead`, `session_cleanup_failed`, `unknown_session`,
-`timeout`, `backend_error`.
+`dependency_refresh`, `original_decl_failed`, `audit_failed`, `timeout`, `backend_error`.
+For `original_decl_failed`, check the saved theorem and its body. For
+`audit_failed`, check the toolchain pin, the installed Lean version and the
+helper diagnostics. On older pins you can use `lean_check_target` with a complete
+declaration and check statement preservation separately.
 
 ## Project Root (`cwd`)
 
@@ -116,7 +152,7 @@ reuse them or trigger replacement through dead-server recovery.
 LeanProbe rereads the target file and matches its header and prior declarations.
 It does **not** automatically detect changes to imported source files or compiled
 artifacts at the same paths. Build changed dependencies first, then use the
-optional `generation` string on `lean_check`, `lean_check_target`,
+optional `generation` string on `lean_check`, `lean_check_target`, `lean_check_many`,
 `lean_proof_state`, or `lean_status`. The first nonempty token, or a changed
 token, discards that project's existing file, snippet, and proof-state workers
 before checking; other projects remain warm. Existing proof-state ids for that

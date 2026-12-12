@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -41,6 +42,8 @@ def test_setup_codex_registers_only_missing_servers(tmp_path, monkeypatch, capsy
             "lean-probe",
             "--env",
             "LEAN_PROBE_AUTO_BUILD=0",
+            "--env",
+            f"LEAN_PROBE_BEAM_PATH={Path('/bin/lean-beam-mcp').absolute()}",
             "--",
             str(launcher),
             "mcp",

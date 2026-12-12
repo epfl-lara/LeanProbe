@@ -6,12 +6,21 @@ from pathlib import Path
 from .probe import LeanProbe
 from .projects import find_lean_project_root
 from .segmentation import LeanIncrementalSegment, segment_file
+from .versions import verify_versions
 
 # Revision 1 guarantees native scoped parsing, linear transport, bounded pools,
 # caller-owned generations and verified project cleanup to orchestration clients.
-API_REVISION = 1
+# Revision 2 adds audited proof batches, pinned verification and owned searches.
+API_REVISION = 2
 
-__all__ = ["API_REVISION", "LeanIncrementalSegment", "LeanProbe", "find_lean_project_root", "segment_file"]
+__all__ = [
+    "API_REVISION",
+    "LeanIncrementalSegment",
+    "LeanProbe",
+    "find_lean_project_root",
+    "segment_file",
+    "verify_versions",
+]
 
 
 def _source_tree_version() -> str:

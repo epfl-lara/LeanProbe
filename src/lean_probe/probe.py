@@ -7,14 +7,18 @@ Public API (stable): ``capabilities``, ``check_code``, ``prepare_file``,
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from . import projects, sessions
+from .audit import DEFAULT_AXIOMS
 from .errors import (
     ErrorCode,
     _error_code_for_exception,
@@ -35,6 +39,7 @@ from .payloads import (
     response_payload,
 )
 from .projects import find_lean_project_root
+from .search import ProofSearch
 from .segmentation import (
     DECLARATION_PATTERN,
     MUTUAL_PATTERN,
@@ -90,6 +95,9 @@ class LeanProbe:
         self._code_sessions: OrderedDict[str, _CodeSession] = OrderedDict()
         self._scratch_sessions: OrderedDict[str, _CodeSession] = OrderedDict()
         self._project_generations: dict[str, str] = {}
+        self._project_epochs: dict[str, int] = {}
+        self._refreshing: set[str] = set()
+        self._refresh_failed: set[str] = set()
         self.max_code_sessions = max(1, int(max_code_sessions))
         self.max_file_sessions = max(1, int(max_file_sessions))
         self.max_scratch_sessions = max(1, int(max_scratch_sessions))
@@ -109,6 +117,8 @@ class LeanProbe:
                     else:
                         session.close()
                     pool.pop(key)
+            for key in self._project_epochs:
+                self._project_epochs[key] += 1
             retained_projects = {key[0] for key in self._sessions}
             retained_projects.update(self._scratch_sessions)
             retained_projects.update(str(session.cwd or "") for session in self._code_sessions.values())
@@ -137,7 +147,9 @@ class LeanProbe:
                     project_root=project_root,
                     closed_sessions=counts,
                 )
+            self._refresh_failed.discard(str(project_root))
             self._project_generations.pop(str(project_root), None)
+            self._advance_epoch(str(project_root))
             return {
                 "success": True,
                 "ok": True,
@@ -176,6 +188,40 @@ class LeanProbe:
                 counts["proof_state"] += 1
         return counts, ""
 
+    @contextmanager
+    def _dependency_refresh(self, root: Path, token: str) -> Iterator[None]:
+        # No threading lock spans an await. Refuse readers while artifacts are changing.
+        key = str(root)
+        with self._lock:
+            if key in self._refreshing:
+                raise RuntimeError("Dependency refresh already in progress.")
+            if not token or token == self._project_generations.get(key):
+                raise ValueError("Supply a new nonempty generation.")
+            _, error = self._close_project_sessions(root)
+            if error:
+                raise RuntimeError(error)
+            self._refreshing.add(key)
+            self._advance_epoch(key)
+            epoch = self._project_epochs[key]
+        try:
+            yield
+            with self._lock:
+                if self._project_epochs.get(key) != epoch:
+                    raise RuntimeError("Project closed during dependency refresh.")
+                self._project_generations[key] = token
+                self._refresh_failed.discard(key)
+        except BaseException:
+            with self._lock:
+                self._refresh_failed.add(key)
+            raise
+        finally:
+            with self._lock:
+                self._refreshing.discard(key)
+
+    def _advance_epoch(self, key: str) -> None:
+        # Detect close/reopen and generation A -> B -> A during a batch.
+        self._project_epochs[key] = self._project_epochs.get(key, 0) + 1
+
     def _activate_generation(self, project_root: Path | None, generation: str | None) -> tuple[str | None, str]:
         """Invalidate this project's workers when its caller-owned identity changes.
 
@@ -185,11 +231,18 @@ class LeanProbe:
         """
 
         key = str(project_root or "")
+        if key in self._refreshing:
+            return self._project_generations.get(key), "Dependency refresh in progress. Retry once it completes."
+        if key in self._refresh_failed:
+            return self._project_generations.get(
+                key
+            ), "Dependency refresh incomplete. Retry or rebuild and close_project."
         if generation is not None and self._project_generations.get(key) != generation:
             _counts, error = self._close_project_sessions(project_root)
             if error:
                 return self._project_generations.get(key), error
             self._project_generations[key] = generation
+            self._advance_epoch(key)
         # A failed retirement may have cleared backend handles while the process
         # remains alive. Quarantine it so an old-token retry cannot bypass verified
         # cleanup through the legacy dead-server reconstruction path.
@@ -226,7 +279,7 @@ class LeanProbe:
                 degraded_codes.append(ErrorCode.NO_PROJECT_ROOT)
             if generation_error:
                 degraded.append(generation_error)
-                degraded_codes.append(ErrorCode.SESSION_CLEANUP_FAILED)
+                degraded_codes.append(_error_code_for_message(generation_error))
             warmed = False
             warm_error = ""
             if warm and project_root is not None and not import_error and not generation_error:
@@ -265,13 +318,59 @@ class LeanProbe:
                     error_envelope(
                         action="status",
                         error=generation_error,
-                        error_code=ErrorCode.SESSION_CLEANUP_FAILED,
+                        error_code=_error_code_for_message(generation_error),
                         project_root=project_root,
                     )
                 )
             return payload
 
     # --------------------------------------------------------------- snippet check
+
+    def check_many(
+        self,
+        file: str | Path,
+        *,
+        theorem_id: str,
+        proofs: Sequence[str],
+        engine: str = "lean_interact",
+        cwd: str | Path | None = None,
+        generation: str | None = None,
+        parallelism: int = 8,
+        measure_heartbeats: bool = False,
+        check_axioms: bool = True,
+        allowed_axioms: Sequence[str] = DEFAULT_AXIOMS,
+        timeout_s: int = 90,
+    ) -> dict[str, Any]:
+        """Audit proof terms and check them in order. In async code use await probe.acheck_many()."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError("Use await probe.acheck_many(...) inside an active event loop.")
+        return asyncio.run(
+            self.acheck_many(
+                file,
+                theorem_id=theorem_id,
+                proofs=proofs,
+                engine=engine,
+                cwd=cwd,
+                generation=generation,
+                parallelism=parallelism,
+                measure_heartbeats=measure_heartbeats,
+                check_axioms=check_axioms,
+                allowed_axioms=allowed_axioms,
+                timeout_s=timeout_s,
+            )
+        )
+
+    async def acheck_many(
+        self, file: str | Path, *, theorem_id: str, proofs: Sequence[str], **options: Any
+    ) -> dict[str, Any]:
+        """Async variant of check_many. Pass session= with engine="beam" to reuse a Beam client."""
+        from .batches import check_many
+
+        return await check_many(self, file, theorem_id=theorem_id, proofs=proofs, **options)
 
     def check_code(
         self,
@@ -299,7 +398,7 @@ class LeanProbe:
                 return error_envelope(
                     action="check",
                     error=generation_error,
-                    error_code=ErrorCode.SESSION_CLEANUP_FAILED,
+                    error_code=_error_code_for_message(generation_error),
                     project_root=project_root,
                     elapsed_s=0.0,
                 )
@@ -438,6 +537,12 @@ class LeanProbe:
 
     # --------------------------------------------------------------- proof states
 
+    def proof_search(
+        self, code: str, *, cwd: str | Path | None = None, generation: str | None = None, timeout_s: int = 90
+    ) -> ProofSearch:
+        """Open a context-managed tree of proof states, with one root per sorry."""
+        return ProofSearch(self, code, cwd=cwd, generation=generation, timeout_s=timeout_s)
+
     def proof_state_from_code(
         self,
         code: str,
@@ -462,7 +567,7 @@ class LeanProbe:
                 return error_envelope(
                     action="state",
                     error=generation_error,
-                    error_code=ErrorCode.SESSION_CLEANUP_FAILED,
+                    error_code=_error_code_for_message(generation_error),
                     project_root=project_root,
                     elapsed_s=0.0,
                 )
@@ -541,17 +646,15 @@ class LeanProbe:
                     error_code=ErrorCode.UNKNOWN_SESSION,
                     session_id=session_id,
                 )
-            if session.retirement_error:
-                error = sessions.retire_session(session)
-                if error:
-                    return error_envelope(
-                        action="close_state",
-                        error=error,
-                        error_code=ErrorCode.SESSION_CLEANUP_FAILED,
-                        session_id=session_id,
-                    )
+            error = sessions.retire_session(session)
+            if error:
+                return error_envelope(
+                    action="close_state",
+                    error=error,
+                    error_code=ErrorCode.SESSION_CLEANUP_FAILED,
+                    session_id=session_id,
+                )
             self._code_sessions.pop(session_id)
-            session.close()
             return {
                 "success": True,
                 "ok": True,
@@ -926,7 +1029,7 @@ class LeanProbe:
             return error_envelope(
                 action=normalized_action,
                 error=generation_error,
-                error_code=ErrorCode.SESSION_CLEANUP_FAILED,
+                error_code=_error_code_for_message(generation_error),
                 file=resolved,
                 project_root=project_root,
             )
