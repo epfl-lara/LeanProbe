@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="848" height="258" viewBox="0 0 848 258" role="img" aria-labelledby="title desc">
+  <title id="title">Warm Mathlib checks, eight full commands submitted together</title>
+  <desc id="desc">Median wall time in milliseconds for eight commands per batch. For new candidates LeanProbe MCP took 106.50 ms and Beam MCP took 46.43 ms. For repeats LeanProbe took 13.48 ms and Beam took 41.40 ms. Lower is faster.</desc>
+  <style>
+    svg {
+      --paper: #f6f8fb; --ink: #1a2b42; --sub: #50637a; --border: #cfd9e5;
+      --probe: #2563c4; --beam: #0d8577;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #101721; --ink: #e6edf5; --sub: #a7b7ca; --border: #344459;
+        --probe: #77adff; --beam: #51cbb8;
+      }
+    }
+    text { font: 600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: var(--ink) }
+    .caption { font-weight: 400; font-size: 15px; fill: var(--sub) }
+    .probe { fill: var(--probe) }
+    .beam { fill: var(--beam) }
+    .value { font: 600 16px ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace }
+  </style>
+  <rect x=".5" y=".5" width="847" height="257" rx="12" fill="var(--paper)" stroke="var(--border)"/>
+  <text x="24" y="35" style="font-size:19px">Eight candidates per batch</text>
+  <text x="824" y="35" class="caption" text-anchor="end">Median wall time · lower is faster</text>
+  <path d="M1 56H847M24 155H824" stroke="var(--border)"/>
+  <text x="24" y="101">New proofs</text>
+  <text x="24" y="123" class="caption">10 batches</text>
+  <text x="24" y="201">Replays</text>
+  <text x="24" y="223" class="caption">40 batches</text>
+
+  <!-- Same baseline and 4.5 px/ms in both groups. See BEAM.md, Measurements. -->
+  <g text-anchor="end">
+    <text x="227" y="95">LeanProbe</text>
+    <text x="227" y="128">Beam</text>
+    <text x="227" y="195">LeanProbe</text>
+    <text x="227" y="228">Beam</text>
+  </g>
+  <rect x="244" y="80" width="479.25" height="18" class="probe" rx="3"/>
+  <rect x="244" y="113" width="208.935" height="18" class="beam" rx="3"/>
+  <rect x="244" y="180" width="60.66" height="18" class="probe" rx="3"/>
+  <rect x="244" y="213" width="186.3" height="18" class="beam" rx="3"/>
+  <text class="value" x="735" y="95">106.50 ms</text>
+  <text class="value" x="465" y="128">46.43 ms</text>
+  <text class="value" x="317" y="195">13.48 ms</text>
+  <text class="value" x="442" y="228">41.40 ms</text>
+</svg>

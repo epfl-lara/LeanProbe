@@ -152,7 +152,7 @@ async with beam_search(session, "Demo/Main.lean", line=8, character=2, tactic="c
 
 A normal step forks. Linear steps consume their parent. Exiting the block
 releases remaining handles. Recheck completed terms with `check_many` or
-[`verify_versions`](README.md#verify-across-lean-versions) before accepting them.
+[`verify_versions`](docs/guide.md#verify-across-lean-versions) before accepting them.
 
 ## What to trust
 
